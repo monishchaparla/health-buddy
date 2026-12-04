@@ -1,3 +1,5 @@
+Status: In progress — design, API, web UI and rules-baseline evals done; Gemini eval and Android companion planned. See [PLAN.md](PLAN.md).
+
 # Health Buddy
 
 A nutrition coach for Indian families. One login manages the whole household: log what each
