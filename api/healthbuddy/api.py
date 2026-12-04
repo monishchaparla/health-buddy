@@ -24,6 +24,8 @@ async def lifespan(_app: FastAPI):
     # hides the sensitive DATABASE_URL from local tools; move to a deploy step if cold starts get slow.
     if db.pg_url() or not os.environ.get("VERCEL"):
         db.init()
+    if db.pg_url():
+        db.log_latency()
     yield
 
 
