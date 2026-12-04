@@ -22,7 +22,7 @@ def test_session_cookie_is_http_only_and_password_is_hashed(client):
     assert "httponly" in cookie and "samesite=lax" in cookie
     from healthbuddy import db
     with db.connect() as conn:
-        h = conn.execute("SELECT pw_hash FROM users").fetchone()[0]
+        h = conn.execute("SELECT pw_hash FROM users").fetchone()["pw_hash"]
     assert h.startswith("$argon2") and "correct-horse-1" not in h
 
 
@@ -159,8 +159,8 @@ def test_export_and_delete_account(client):
     assert client.request("DELETE", "/me", json={"password": "correct-horse-1"}).status_code == 200
     from healthbuddy import db
     with db.connect() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM health_records").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM members").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) n FROM health_records").fetchone()["n"] == 0
+        assert conn.execute("SELECT COUNT(*) n FROM members").fetchone()["n"] == 0
 
 
 def test_coach_without_ai_uses_rule_templates_and_child_caution(client):

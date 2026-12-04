@@ -54,5 +54,6 @@ def lookup(conn: sqlite3.Connection, code: str, client: httpx.Client | None = No
         raise NotFound("No product with this barcode on Open Food Facts.")
     r.raise_for_status()
     food = to_food(code, r.json()["product"])
-    conn.execute("INSERT OR REPLACE INTO barcode_cache (code, payload) VALUES (?, ?)", (code, json.dumps(food)))
+    conn.execute("INSERT INTO barcode_cache (code, payload) VALUES (?, ?) ON CONFLICT (code) DO UPDATE SET payload = excluded.payload",
+                 (code, json.dumps(food)))
     return food

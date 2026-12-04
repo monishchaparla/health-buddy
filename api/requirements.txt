@@ -1,0 +1,9 @@
+# Runtime only, for Vercel (foods_build also needs openpyxl; see pyproject.toml).
+fastapi>=0.115
+pydantic[email]>=2.9
+python-multipart>=0.0.20
+google-genai>=1.30
+python-dotenv>=1.0
+argon2-cffi>=23.1
+httpx>=0.28
+psycopg[binary]>=3.2

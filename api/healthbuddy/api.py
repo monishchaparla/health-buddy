@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
@@ -19,7 +20,8 @@ from healthbuddy.db import get_conn
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    db.init()
+    if not db.pg_url() and not os.environ.get("VERCEL"):  # Postgres is migrated once at deploy (python -m healthbuddy.db), not on every cold start
+        db.init()
     yield
 
 
@@ -159,7 +161,7 @@ def day_totals(conn: sqlite3.Connection, member_id: int, on: str) -> dict:
 
 def day_health(conn: sqlite3.Connection, member_id: int, on: str) -> dict:
     rows = conn.execute(
-        """SELECT type, SUM(value) total, AVG(value) avg, MIN(value) lo, MAX(value) hi, MAX(source = 'seed') sample
+        """SELECT type, SUM(value) total, AVG(value) avg, MIN(value) lo, MAX(value) hi, MAX(CASE WHEN source = 'seed' THEN 1 ELSE 0 END) sample
            FROM health_records WHERE member_id = ?
              AND substr(CASE WHEN type = 'sleep' THEN end_time ELSE start_time END, 1, 10) = ?
            GROUP BY type""", (member_id, on)).fetchall()
@@ -204,14 +206,14 @@ def signup(body: SignupIn, response: Response, conn: sqlite3.Connection = Depend
         raise HTTPException(409, "An account with this email already exists. Sign in instead.")
     now = datetime.now(timezone.utc).isoformat()
     try:
-        cur = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, ?, ?)",
-                           (email, auth.hash_password(body.password), body.name.strip(), body.lang, now))
-    except sqlite3.IntegrityError as exc:  # two sign-ups for the same email at once
+        uid = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+                           (email, auth.hash_password(body.password), body.name.strip(), body.lang, now)).fetchone()["id"]
+    except db.IntegrityError as exc:  # two sign-ups for the same email at once
         raise HTTPException(409, "An account with this email already exists. Sign in instead.") from exc
     conn.execute("INSERT INTO members (user_id, name, relation, is_self) VALUES (?, ?, 'self', 1)",
-                 (cur.lastrowid, body.name.strip()))
-    auth.set_cookie(response, auth.create_session(conn, cur.lastrowid))
-    return user_out(conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone())
+                 (uid, body.name.strip()))
+    auth.set_cookie(response, auth.create_session(conn, uid))
+    return user_out(conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone())
 
 
 def _check_login(conn: sqlite3.Connection, body: LoginIn, request: Request) -> sqlite3.Row:
@@ -286,12 +288,12 @@ def _member_values(body: MemberIn, existing: dict | None) -> dict:
 def add_member(body: MemberIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
     if body.relation == "self":
         raise HTTPException(422, "Your own profile already exists. Edit it instead.")
-    if conn.execute("SELECT COUNT(*) FROM members WHERE user_id = ?", (user["id"],)).fetchone()[0] >= 12:
+    if conn.execute("SELECT COUNT(*) n FROM members WHERE user_id = ?", (user["id"],)).fetchone()["n"] >= 12:
         raise HTTPException(422, "A family can have up to 12 members.")
     v = _member_values(body, None)
-    cur = conn.execute(f"INSERT INTO members (user_id, {', '.join(v)}) VALUES (?, {', '.join('?' * len(v))})",
-                       (user["id"], *v.values()))
-    return member_out(member_row(conn, user, cur.lastrowid), date.today())
+    mid = conn.execute(f"INSERT INTO members (user_id, {', '.join(v)}) VALUES (?, {', '.join('?' * len(v))}) RETURNING id",
+                       (user["id"], *v.values())).fetchone()["id"]
+    return member_out(member_row(conn, user, mid), date.today())
 
 
 @app.put("/members/{member_id}")
@@ -363,15 +365,15 @@ def save_meal(body: MealIn, user=Depends(current_user), conn: sqlite3.Connection
         f = food_for(conn, it)
         grams = it.grams or nutrition.grams_for(f, it.quantity, it.unit)
         rows.append((f, it, grams, nutrition.nutrients(f["per100"], grams)))
-    cur = conn.execute("INSERT INTO meals (member_id, eaten_on, slot, source, raw_text) VALUES (?, ?, ?, ?, ?)",
-                       (body.member_id, body.eaten_on.isoformat(), body.slot, body.source, body.raw_text))
+    meal_id = conn.execute("INSERT INTO meals (member_id, eaten_on, slot, source, raw_text) VALUES (?, ?, ?, ?, ?) RETURNING id",
+                           (body.member_id, body.eaten_on.isoformat(), body.slot, body.source, body.raw_text)).fetchone()["id"]
     for f, it, grams, n in rows:
         conn.execute(
             """INSERT INTO meal_items (meal_id, food_id, name, quantity, unit, grams, kcal, protein, carbs, fat, fibre,
                                        source, approx_of, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (cur.lastrowid, f["id"], f["name"], it.quantity, it.unit or f["unit"], grams, *(n[k] for k in nutrition.KEYS),
+            (meal_id, f["id"], f["name"], it.quantity, it.unit or f["unit"], grams, *(n[k] for k in nutrition.KEYS),
              f["source"], f.get("approx_of"), f.get("note")))
-    return {"id": cur.lastrowid, "totals": nutrition.add([r[3] for r in rows])}
+    return {"id": meal_id, "totals": nutrition.add([r[3] for r in rows])}
 
 
 @app.delete("/meals/{meal_id}")
@@ -428,12 +430,12 @@ def upsert_health(conn: sqlite3.Connection, user_id: int, body: SyncIn) -> dict:
             conn.execute("""INSERT INTO health_records (user_id, member_id, record_id, type, start_time, end_time, value, unit, source)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (user_id, body.member_id, r.id, *row, body.source))
             inserted += 1
-        elif tuple(old) == (body.member_id, *row):
+        elif tuple(old[k] for k in old.keys()) == (body.member_id, *row):
             unchanged += 1
         else:
             conn.execute("""UPDATE health_records SET member_id = ?, type = ?, start_time = ?, end_time = ?, value = ?, unit = ?,
-                            source = ?, updated_at = datetime('now') WHERE user_id = ? AND record_id = ?""",
-                         (body.member_id, *row, body.source, user_id, r.id))
+                            source = ?, updated_at = ? WHERE user_id = ? AND record_id = ?""",
+                         (body.member_id, *row, body.source, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), user_id, r.id))
             updated += 1
     return {"inserted": inserted, "updated": updated, "unchanged": unchanged}
 

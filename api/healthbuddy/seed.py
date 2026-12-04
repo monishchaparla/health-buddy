@@ -50,9 +50,8 @@ def reset_demo(conn) -> int:
     if not DEMO_EMAIL.lower().endswith("@example.com"):  # never wipe a real account by mistake
         raise SystemExit(f"DEMO_EMAIL must be an @example.com address, got {DEMO_EMAIL!r}")
     conn.execute("DELETE FROM users WHERE email = ?", (DEMO_EMAIL,))
-    cur = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, 'en', ?)",
-                       (DEMO_EMAIL, auth.hash_password(DEMO_PASSWORD), "Lakshmi", datetime.now(timezone.utc).isoformat()))
-    return cur.lastrowid
+    return conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, 'en', ?) RETURNING id",
+                        (DEMO_EMAIL, auth.hash_password(DEMO_PASSWORD), "Lakshmi", datetime.now(timezone.utc).isoformat())).fetchone()["id"]
 
 
 def seed(days: int = 14, today: date | None = None) -> None:
@@ -65,10 +64,10 @@ def seed(days: int = 14, today: date | None = None) -> None:
             consent = datetime.now(timezone.utc).isoformat() if m["relation"] == "child" else None
             cur = conn.execute(
                 """INSERT INTO members (user_id, name, relation, is_self, sex, dob, height_cm, weight_kg, activity, goal, parental_consent_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id""",
                 (uid, m["name"], m["relation"], m.get("is_self", 0), m["sex"], m["dob"], m["height_cm"], m["weight_kg"],
                  m["activity"], m["goal"], consent))
-            mid = cur.lastrowid
+            mid = cur.fetchone()["id"]
             records = []
             for d in range(days):
                 day = today - timedelta(days=d)
@@ -77,8 +76,8 @@ def seed(days: int = 14, today: date | None = None) -> None:
                         continue  # today is still in progress
                     if slot == "snack" and rng.random() < 0.3:
                         continue
-                    meal = conn.execute("INSERT INTO meals (member_id, eaten_on, slot, source) VALUES (?, ?, ?, ?)",
-                                        (mid, day.isoformat(), slot, rng.choice(["text", "search", "photo"]))).lastrowid
+                    meal = conn.execute("INSERT INTO meals (member_id, eaten_on, slot, source) VALUES (?, ?, ?, ?) RETURNING id",
+                                        (mid, day.isoformat(), slot, rng.choice(["text", "search", "photo"]))).fetchone()["id"]
                     for food_id, qty, unit in rng.choice(options):
                         f = foods.get(food_id)
                         q = round(qty * PORTION[m["name"]], 1)

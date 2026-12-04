@@ -87,7 +87,7 @@ def weekly_stats(conn: sqlite3.Connection, member: dict, end: date) -> dict:
              SELECT type, substr(CASE WHEN type = 'sleep' THEN end_time ELSE start_time END, 1, 10) d, SUM(value) daily
              FROM health_records WHERE member_id = ? AND type IN ('steps', 'sleep')
                AND substr(CASE WHEN type = 'sleep' THEN end_time ELSE start_time END, 1, 10) BETWEEN ? AND ?
-             GROUP BY type, d) GROUP BY type""",
+             GROUP BY type, d) per_day GROUP BY type""",
         (member["id"], start.isoformat(), last.isoformat()),
     ).fetchall()}
     n = len(days)
@@ -184,6 +184,7 @@ def coach(conn: sqlite3.Connection, member: dict, end: date, lang: str, refresh:
             notice = "ai_unavailable"
     payload = {"engine": engine, "model": model, "suggestions": suggestions}
     if engine == "gemini":  # cache only model output; rules are free to recompute
-        conn.execute("INSERT OR REPLACE INTO coach_cache (member_id, week_end, lang, payload) VALUES (?, ?, ?, ?)",
+        conn.execute("""INSERT INTO coach_cache (member_id, week_end, lang, payload) VALUES (?, ?, ?, ?)
+                        ON CONFLICT (member_id, week_end, lang) DO UPDATE SET payload = excluded.payload""",
                      (member["id"], end.isoformat(), lang, json.dumps({**payload, "stats": stats}, ensure_ascii=False)))
     return {**base, **payload, "notice": notice}
