@@ -6,25 +6,24 @@ import hashlib
 import os
 import secrets
 import sqlite3
-import time
 from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from fastapi import Depends, HTTPException, Request, Response
 
+from healthbuddy import limits
 from healthbuddy.db import get_conn
 
 COOKIE = "healthbuddy_session"
 SESSION_DAYS = 30
 _ph = PasswordHasher()
 _DUMMY_HASH = _ph.hash("timing-equaliser")
-# shortcut: in-memory throttle keyed on (email, client IP), per process; move to Redis/DB for multi-instance.
-# Keying on IP too means an attacker elsewhere can't lock a real user out of their own account. The client IP
-# comes from X-Forwarded-For, which a client can rotate, so a looser per-email cap backs it up.
-_failures: dict[str, list[float]] = {}
-_known_ips: dict[str, set[str]] = {}  # IPs that signed in to this email before skip the per-email cap
-MAX_FAILURES, MAX_PER_EMAIL, MAX_HARD, WINDOW_S = 5, 20, 100, 15 * 60  # MAX_HARD applies to every IP
+# Failed sign-ins are counted in the database (limits.py) so the limits hold across serverless instances.
+# Keying on (email, IP) means an attacker elsewhere can't lock a real user out of their own account. The client IP
+# comes from X-Forwarded-For, which a client can rotate, so a looser per-email cap backs it up; IPs that signed in
+# to the account before skip that cap, and a hard ceiling applies to everyone.
+KNOWN_IP_DAYS = 90
 
 
 def client_ip(request: Request) -> str:
@@ -52,27 +51,24 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _recent(key: str) -> int:
-    now = time.time()
-    _failures[key] = [t for t in _failures.get(key, []) if now - t < WINDOW_S]
-    return len(_failures[key])
-
-
-def throttled(email: str, ip: str) -> bool:
-    if _recent(f"{email}|{ip}") >= MAX_FAILURES or _recent(email) >= MAX_HARD:
+def throttled(conn, email: str, ip: str) -> bool:
+    if limits.over(conn, "login_fail_ip", f"{email}|{ip}") or limits.over(conn, "login_fail_hard", email):
         return True
-    return ip not in _known_ips.get(email, set()) and _recent(email) >= MAX_PER_EMAIL
+    known = limits.count(conn, f"login_ok:{email}|{ip}", KNOWN_IP_DAYS * 86400) > 0
+    return not known and limits.over(conn, "login_fail_email", email)
 
 
-def record_failure(email: str, ip: str) -> None:
-    for key in (f"{email}|{ip}", email):
-        _failures.setdefault(key, []).append(time.time())
+def record_failure(conn, email: str, ip: str) -> None:
+    limits.hit(conn, "login_fail_ip", f"{email}|{ip}")
+    limits.hit(conn, "login_fail_hard", email)
+    limits.hit(conn, "login_fail_email", email)
 
 
-def clear_failures(email: str, ip: str) -> None:
-    """Called on a successful login."""
-    _failures.pop(f"{email}|{ip}", None)
-    _known_ips.setdefault(email, set()).add(ip)
+def clear_failures(conn, email: str, ip: str) -> None:
+    """Called on a successful login: forget this IP's failures and remember it as one the owner uses."""
+    limits.clear(conn, "login_fail_ip", f"{email}|{ip}")
+    limits.clear(conn, "login_ok", f"{email}|{ip}")
+    limits.hit(conn, "login_ok", f"{email}|{ip}")
 
 
 def create_session(conn: sqlite3.Connection, user_id: int, kind: str = "web") -> str:

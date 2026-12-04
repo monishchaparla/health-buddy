@@ -230,18 +230,17 @@ def test_cached_ai_advice_is_dropped_when_numbers_change(client, monkeypatch):
     assert len(calls) == 2  # new meal changed the stats, so the cache was not reused
 
 
-def test_rotating_ips_still_hit_the_per_email_cap():
-    from healthbuddy import auth
-    auth._failures.clear()
-    for i in range(19):
-        auth.record_failure("asha@example.com", f"198.51.100.{i}")
-    assert not auth.throttled("asha@example.com", "203.0.113.99")  # each IP below 5, email below 20
-    auth.record_failure("asha@example.com", "198.51.100.200")
-    assert auth.throttled("asha@example.com", "203.0.113.99")  # 20 failures across IPs blocks new IPs too
-    auth.clear_failures("asha@example.com", "192.0.2.1")  # the owner signed in from here before
-    assert not auth.throttled("asha@example.com", "192.0.2.1")  # so the owner isn't locked out
-    for i in range(80):
-        auth.record_failure("asha@example.com", f"198.51.101.{i}")
-    assert auth.throttled("asha@example.com", "192.0.2.1")  # but a hard ceiling still applies to everyone
-    auth._failures.clear()
-    auth._known_ips.clear()
+def test_rotating_ips_still_hit_the_per_email_cap(client):
+    from healthbuddy import auth, db
+    e = "asha@example.com"
+    with db.connect() as conn:
+        for i in range(19):
+            auth.record_failure(conn, e, f"198.51.100.{i}")
+        assert not auth.throttled(conn, e, "203.0.113.99")  # each IP below 5, email below 20
+        auth.record_failure(conn, e, "198.51.100.200")
+        assert auth.throttled(conn, e, "203.0.113.99")  # 20 failures across IPs blocks new IPs too
+        auth.clear_failures(conn, e, "192.0.2.1")  # the owner signed in from here before
+        assert not auth.throttled(conn, e, "192.0.2.1")  # so the owner isn't locked out
+        for i in range(80):
+            auth.record_failure(conn, e, f"198.51.101.{i}")
+        assert auth.throttled(conn, e, "192.0.2.1")  # but a hard ceiling still applies to everyone

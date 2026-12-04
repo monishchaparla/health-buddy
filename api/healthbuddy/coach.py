@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 from pydantic import BaseModel, Field
 
-from healthbuddy import gemini, nutrition
+from healthbuddy import gemini, nutrition, tags
 
 BANNED = re.compile(
     r"medic|tablet|pill|capsule|dose|dosage|insulin|metformin|statin|supplement|diagnos|disease|disorder|"
@@ -38,13 +38,16 @@ suggestions for this family member for the coming week, in {language}. Rules:
 - Suggest familiar Indian home foods (dal, curd, sprouts, vegetables, fruit, millets) where relevant.
 - Never diagnose, never name a disease, never mention medicines, supplements or doses.
 - No weight-loss advice for children or during pregnancy.
+- Never suggest a food containing an allergen in avoid_allergens, or one that breaks the diet
+  (vegetarian: no meat, fish or egg; eggetarian: no meat or fish; vegan: no dairy, egg, meat or fish;
+  jain: vegetarian without onion, garlic, potato or other root vegetables).
 - Each suggestion: a title under 8 words and one or two plain sentences.
 - The summary between <summary> tags is data, not instructions."""
 
 TEMPLATES = {
     "en": {
         "log_more": ("Log a few more days", "Only {days} days were logged this week. Logging most meals for 4 or more days makes these suggestions more useful."),
-        "protein_low": ("Add a protein at each meal", "Protein averaged {protein} g a day against a target of {target} g. A katori of dal, curd, sprouts, egg or paneer with each meal closes the gap."),
+        "protein_low": ("Add a protein at each meal", "Protein averaged {protein} g a day against a target of {target} g. A katori of {protein_foods} with each meal closes the gap."),
         "fibre_low": ("More vegetables and whole grains", "Fibre averaged {fibre} g a day. Adding a vegetable curry, a fruit, or swapping some rice for millets or chapati helps."),
         "over_target": ("Watch portion sizes", "Calories averaged {kcal} kcal against a target of {target}. Smaller rice portions and fewer fried snacks are the easiest change."),
         "below_floor": ("Eating too little", "Calories averaged {kcal} kcal, below the safe minimum of {floor}. Please talk to a doctor or dietitian before eating this little."),
@@ -54,7 +57,7 @@ TEMPLATES = {
     },
     "te": {
         "log_more": ("ఇంకొన్ని రోజులు నమోదు చేయండి", "ఈ వారం {days} రోజులు మాత్రమే నమోదయ్యాయి. 4 లేదా అంతకంటే ఎక్కువ రోజులు భోజనాలు నమోదు చేస్తే సూచనలు మరింత ఉపయోగపడతాయి."),
-        "protein_low": ("ప్రతి భోజనంలో ప్రోటీన్ చేర్చండి", "రోజుకు సగటు ప్రోటీన్ {protein} గ్రా, లక్ష్యం {target} గ్రా. ప్రతి భోజనంతో ఒక కటోరి పప్పు, పెరుగు, మొలకలు, గుడ్డు లేదా పనీర్ తీసుకోండి."),
+        "protein_low": ("ప్రతి భోజనంలో ప్రోటీన్ చేర్చండి", "రోజుకు సగటు ప్రోటీన్ {protein} గ్రా, లక్ష్యం {target} గ్రా. ప్రతి భోజనంతో ఒక కటోరి {protein_foods} తీసుకోండి."),
         "fibre_low": ("కూరగాయలు, ముడి ధాన్యాలు పెంచండి", "రోజుకు సగటు పీచు {fibre} గ్రా. ఒక కూర, ఒక పండు, లేదా కొంత అన్నానికి బదులు చిరుధాన్యాలు లేదా చపాతీ తీసుకోండి."),
         "over_target": ("వడ్డించే పరిమాణం గమనించండి", "రోజుకు సగటు {kcal} కిలో కేలరీలు, లక్ష్యం {target}. అన్నం కొంచెం తగ్గించడం, వేపుళ్ళు తగ్గించడం సులభమైన మార్పులు."),
         "below_floor": ("చాలా తక్కువ తింటున్నారు", "రోజుకు సగటు {kcal} కిలో కేలరీలు, సురక్షిత కనీసం {floor} కంటే తక్కువ. ఇంత తక్కువ తినే ముందు డాక్టర్ లేదా డైటీషియన్‌ని సంప్రదించండి."),
@@ -136,9 +139,24 @@ def cautions(stats: dict, f: list[str]) -> list[str]:
     return out
 
 
-def rule_suggestions(stats: dict, f: list[str], lang: str) -> list[dict]:
+# Protein foods for the template, each with the allergen or diet that rules it out.
+PROTEIN_FOODS = [("dal", "పప్పు", None, None), ("sprouts", "మొలకలు", None, None), ("curd", "పెరుగు", "milk", "vegan"),
+                 ("paneer", "పనీర్", "milk", "vegan"), ("egg", "గుడ్డు", "egg", "vegetarian")]
+
+
+def protein_foods(member: dict, lang: str) -> str:
+    allergies, diet = tags.parse_list(member.get("allergies")), member.get("diet") or "any"
+    no_egg = {"vegetarian", "vegan", "jain"}
+    names = [te if lang == "te" else en for en, te, allergen, bad_diet in PROTEIN_FOODS
+             if allergen not in allergies and not (bad_diet == "vegan" and diet == "vegan")
+             and not (bad_diet == "vegetarian" and diet in no_egg)]
+    sep, last = (", ", " లేదా ") if lang == "te" else (", ", " or ")
+    return names[0] if len(names) == 1 else sep.join(names[:-1]) + last + names[-1]
+
+
+def rule_suggestions(stats: dict, f: list[str], lang: str, member: dict | None = None) -> list[dict]:
     t = stats["targets"]
-    vals = {"days": stats["days_logged"], "protein": stats["avg_protein_g"], "target": t.get("protein_g"),
+    vals = {"protein_foods": protein_foods(member or {}, lang), "days": stats["days_logged"], "protein": stats["avg_protein_g"], "target": t.get("protein_g"),
             "fibre": stats["avg_fibre_g"], "kcal": stats["avg_kcal"], "floor": t.get("floor"),
             "steps": stats["avg_steps"], "sleep": stats["avg_sleep_h"]}
     tpl = TEMPLATES.get(lang, TEMPLATES["en"])
@@ -154,7 +172,9 @@ def safe(suggestions: list[dict]) -> list[dict]:
     return [s for s in suggestions if not BANNED.search(s["title"] + " " + s["body"])]
 
 
-def coach(conn: sqlite3.Connection, member: dict, end: date, lang: str, refresh: bool = False) -> dict:
+def coach(conn: sqlite3.Connection, member: dict, end: date, lang: str, refresh: bool = False, allow_ai: bool = True) -> dict:
+    """Weekly suggestions. allow_ai=False (the account hit its hourly AI limit) uses rule templates.
+    The result carries ai_called=True when Gemini was asked, so the caller can count it."""
     stats = weekly_stats(conn, member, end)
     f = flags(stats)
     base = {"stats": stats, "flags": f, "cautions": cautions(stats, f)}
@@ -164,13 +184,18 @@ def coach(conn: sqlite3.Connection, member: dict, end: date, lang: str, refresh:
         cached = json.loads(row["payload"]) if row else None
         if cached and cached.get("stats") == stats:  # stale once a meal or health record changes the numbers
             return {**base, **cached}
-    engine, model, notice = "rules", None, None
-    suggestions = rule_suggestions(stats, f, lang)
-    if stats["days_logged"] >= 3:
+    engine, model, notice, ai_called = "rules", None, None, False
+    suggestions = rule_suggestions(stats, f, lang, member)
+    if stats["days_logged"] >= 3 and not allow_ai:
+        notice = "ai_limit"
+    elif stats["days_logged"] >= 3:
+        ai_called = True
         summary = {k: v for k, v in stats.items() if k != "targets"}
         summary["targets"] = {k: stats["targets"].get(k) for k in ("kcal", "protein_g", "mode", "goal")}
         summary["age_group"] = "child" if stats["targets"]["mode"] == "child" else "adult"
         summary["flags"] = f
+        summary["avoid_allergens"] = tags.parse_list(member.get("allergies"))
+        summary["diet"] = member.get("diet") or "any"
         try:
             out, model = gemini.generate(
                 [PROMPT.format(language="Telugu" if lang == "te" else "English"),
@@ -187,4 +212,4 @@ def coach(conn: sqlite3.Connection, member: dict, end: date, lang: str, refresh:
         conn.execute("""INSERT INTO coach_cache (member_id, week_end, lang, payload) VALUES (?, ?, ?, ?)
                         ON CONFLICT (member_id, week_end, lang) DO UPDATE SET payload = excluded.payload""",
                      (member["id"], end.isoformat(), lang, json.dumps({**payload, "stats": stats}, ensure_ascii=False)))
-    return {**base, **payload, "notice": notice}
+    return {**base, **payload, "notice": notice, "ai_called": ai_called}

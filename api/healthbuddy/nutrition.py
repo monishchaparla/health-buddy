@@ -86,3 +86,20 @@ def targets(member: dict, on: date) -> dict:
         notes.append("older_adult")
     return {"kcal": round(kcal), "protein_g": round(PROTEIN_G_PER_KG * w), "bmr": round(b),
             "maintenance": round(maintenance), "floor": round(floor), "mode": mode, "goal": goal, "notes": notes}
+
+
+# BMI bands for Asian Indian adults: WHO expert consultation (Lancet 2004) and ICMR-NIN use lower cut-offs than the
+# global 25/30 because health risks rise at lower BMI. Children need BMI-for-age charts, so no band for under-18s.
+BMI_BANDS = ((18.5, "below"), (23.0, "healthy"), (25.0, "above"), (float("inf"), "well_above"))
+
+
+def bmi(member: dict, on: date) -> dict | None:
+    w, h, dob = member.get("weight_kg"), member.get("height_cm"), member.get("dob")
+    if not (w and h):
+        return None
+    value = round(w / (h / 100) ** 2, 1)
+    if dob and age_on(date.fromisoformat(dob) if isinstance(dob, str) else dob, on) < 18:
+        return {"value": value, "band": None, "healthy_kg": None}
+    band = next(name for limit, name in BMI_BANDS if value < limit)
+    m2 = (h / 100) ** 2
+    return {"value": value, "band": band, "healthy_kg": [round(18.5 * m2, 1), round(22.9 * m2, 1)]}

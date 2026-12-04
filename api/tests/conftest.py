@@ -20,14 +20,13 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     from fastapi.testclient import TestClient
 
-    from healthbuddy import auth, db
+    from healthbuddy import db
     from healthbuddy.api import app
     if url := os.environ.get("TEST_DATABASE_URL"):  # run the suite on Postgres too: a throwaway database only
         monkeypatch.setenv("DATABASE_URL", url)
         db.init()
         with db.connect() as conn:
-            conn.execute("TRUNCATE users, barcode_cache RESTART IDENTITY CASCADE")
-    auth._failures.clear()
+            conn.execute("TRUNCATE users, barcode_cache, rate_events, web_cache RESTART IDENTITY CASCADE")
     with TestClient(app) as c:
         yield c
 
