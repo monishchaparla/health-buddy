@@ -20,7 +20,9 @@ from healthbuddy.db import get_conn
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if not db.pg_url() and not os.environ.get("VERCEL"):  # Postgres is migrated once at deploy (python -m healthbuddy.db), not on every cold start
+    # shortcut: Postgres schema runs on each cold start (CREATE ... IF NOT EXISTS, idempotent) because Vercel
+    # hides the sensitive DATABASE_URL from local tools; move to a deploy step if cold starts get slow.
+    if db.pg_url() or not os.environ.get("VERCEL"):
         db.init()
     yield
 
