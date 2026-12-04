@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -24,8 +25,6 @@ async def lifespan(_app: FastAPI):
     # hides the sensitive DATABASE_URL from local tools; move to a deploy step if cold starts get slow.
     if db.pg_url() or not os.environ.get("VERCEL"):
         db.init()
-    if db.pg_url():
-        db.log_latency()
     yield
 
 
@@ -197,8 +196,11 @@ def food_for(conn: sqlite3.Connection, item: MealItemIn) -> dict:
 # ---------- auth ----------
 
 @app.get("/health")
-def health():
-    return {"ok": True, "ai": gemini.enabled()}
+def health(conn: sqlite3.Connection = Depends(get_conn)):
+    t = time.perf_counter()
+    conn.execute("SELECT 1").fetchone()
+    return {"ok": True, "ai": gemini.enabled(), "db_ms": round((time.perf_counter() - t) * 1000),
+            "region": os.environ.get("VERCEL_REGION", "local")}
 
 
 @app.post("/auth/signup", status_code=201)

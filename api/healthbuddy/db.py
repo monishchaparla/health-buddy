@@ -191,21 +191,6 @@ def init() -> None:
         conn.executescript(SCHEMA)
 
 
-def log_latency() -> None:
-    """One line per cold start: database region and round trip, to keep the function region next to the database."""
-    import logging
-    import time
-    from urllib.parse import urlparse
-
-    host = urlparse(pg_url()).hostname or ""
-    with connect() as conn:
-        t = time.perf_counter()
-        conn.execute("SELECT 1").fetchone()
-        ms = (time.perf_counter() - t) * 1000
-    logging.getLogger("healthbuddy.db").warning("db region %s, function region %s, round trip %.0f ms",
-                                                ".".join(host.split(".")[1:-3]) or "?", os.environ.get("VERCEL_REGION", "?"), ms)
-
-
 def get_conn():
     """FastAPI dependency: one connection per request, committed on success."""
     conn = connect()
