@@ -16,6 +16,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
+from healthbuddy import conditions as cond
 from healthbuddy import auth, basket, coach, db, foods, gemini, limits, nutrition, off, parse, prices, suggest, tags
 from healthbuddy.auth import current_user
 from healthbuddy.db import get_conn
@@ -36,6 +37,7 @@ Lang = Literal["en", "te"]
 Relation = Literal["self", "spouse", "child", "parent", "grandparent", "sibling", "other"]
 Allergen = Literal["peanut", "tree_nut", "milk", "egg", "gluten", "soy", "fish", "shellfish", "sesame"]
 Diet = Literal["any", "vegetarian", "eggetarian", "vegan", "jain"]
+Condition = Literal["diabetes", "high_bp", "high_cholesterol", "anaemia", "pcos", "fatty_liver", "thyroid", "kidney"]
 HEALTH_UNITS = {"steps": "count", "sleep": "min", "active_kcal": "kcal", "heart_rate": "bpm"}
 
 
@@ -67,6 +69,7 @@ class MemberIn(BaseModel):
     parental_consent: bool = False
     allergies: list[Allergen] = Field(default_factory=list, max_length=9)
     diet: Diet = "any"
+    conditions: list[Condition] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
     def check(self):
@@ -144,6 +147,11 @@ class WeightIn(BaseModel):
         return self
 
 
+class WaterIn(BaseModel):
+    on: date
+    glasses: int = Field(ge=0, le=30)
+
+
 class JoinIn(BaseModel):
     key: str = Field(min_length=6, max_length=20)
 
@@ -199,6 +207,10 @@ def member_out(m: dict, on: date) -> dict:
     out["targets"] = nutrition.targets(m, on)
     out["allergies"], out["diet"] = tags.parse_list(m.get("allergies")), m.get("diet") or "any"
     out["bmi"] = nutrition.bmi(m, on)
+    out["conditions"] = cond.parse_list(m.get("conditions"))
+    out["water_target"] = cond.water_glasses(m, out["is_minor"], out["conditions"])
+    if "kidney" in out["conditions"]:
+        out["targets"] = {**out["targets"], "protein_g": None, "notes": [*out["targets"]["notes"], "kidney_doctor"]}
     out["owner_id"] = m["user_id"]
     return out
 
@@ -362,7 +374,8 @@ def _member_values(body: MemberIn, existing: dict | None) -> dict:
     return {"name": body.name.strip(), "relation": body.relation, "sex": body.sex,
             "dob": body.dob.isoformat() if body.dob else None, "height_cm": body.height_cm, "weight_kg": body.weight_kg,
             "activity": body.activity, "goal": "maintain" if minor else body.goal, "pregnant": int(body.pregnant),
-            "parental_consent_at": consent_at, "allergies": ",".join(sorted(set(body.allergies))) or None, "diet": body.diet}
+            "parental_consent_at": consent_at, "allergies": ",".join(sorted(set(body.allergies))) or None, "diet": body.diet,
+            "conditions": ",".join(sorted(set(body.conditions))) or None}
 
 
 @app.post("/members", status_code=201)
@@ -499,8 +512,9 @@ def member_day(member_id: int, on: date | None = None, user=Depends(current_user
         meals.append({"id": meal["id"], "slot": meal["slot"], "source": meal["source"], "raw_text": meal["raw_text"],
                       "items": items, "totals": nutrition.add(items),
                       "logged_by": meal["logged_by_name"] if meal["logged_by"] not in (None, user["id"]) else None})
+    water = conn.execute("SELECT glasses FROM water WHERE member_id = ? AND on_date = ?", (member_id, on.isoformat())).fetchone()
     return {"date": on.isoformat(), "member": member_out(m, on), "totals": day_totals(conn, member_id, on.isoformat()),
-            "meals": meals, "health": day_health(conn, member_id, on.isoformat())}
+            "meals": meals, "health": day_health(conn, member_id, on.isoformat()), "water": water["glasses"] if water else 0}
 
 
 @app.get("/family/overview")
@@ -585,6 +599,23 @@ def delete_weight(member_id: int, on: date, user=Depends(current_user), conn: sq
     member_row(conn, user, member_id)
     conn.execute("DELETE FROM weights WHERE member_id = ? AND on_date = ?", (member_id, on.isoformat()))
     return {"ok": True}
+
+
+@app.put("/members/{member_id}/water")
+def set_water(member_id: int, body: WaterIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    member_row(conn, user, member_id)
+    conn.execute("""INSERT INTO water (member_id, on_date, glasses) VALUES (?, ?, ?)
+                    ON CONFLICT (member_id, on_date) DO UPDATE SET glasses = excluded.glasses""",
+                 (member_id, body.on.isoformat(), body.glasses))
+    return {"glasses": body.glasses}
+
+
+@app.get("/members/{member_id}/treats")
+def treats(member_id: int, craving: Literal["sweet", "savoury", "drink"] = "sweet", on: date | None = None,
+           user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    on = on or date.today()
+    m = member_row(conn, user, member_id)
+    return suggest.treats(m, nutrition.targets(m, on), day_totals(conn, member_id, on.isoformat()), craving)
 
 
 @app.get("/members/{member_id}/suggest")
@@ -706,7 +737,9 @@ def product(code: str, user=Depends(current_user), conn: sqlite3.Connection = De
     members = conn.execute(f"SELECT * FROM members WHERE user_id IN ({','.join('?' * len(ids))}) ORDER BY user_id <> ?, is_self DESC, id",
                            (*ids, user["id"])).fetchall()
     traces = set((food.get("product") or {}).get("traces") or [])
+    levels = ((food.get("product") or {}).get("rating") or {}).get("levels") or {}
     out["family"] = [{"id": m["id"], "name": m["name"],
+                      "warnings": cond.product_warnings(levels, cond.parse_list(m["conditions"])),
                       "conflicts": tags.conflicts(out["tags"], tags.parse_list(m["allergies"]), m["diet"] or "any"),
                       "may_contain": sorted(traces & set(tags.parse_list(m["allergies"]))),
                       "unknown_diet": out["tags"]["kind"] == "unknown" and (m["diet"] or "any") != "any"}

@@ -121,6 +121,12 @@ CREATE TABLE IF NOT EXISTS rate_events (
   at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rate_events_key ON rate_events(key, at);
+CREATE TABLE IF NOT EXISTS water (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  on_date TEXT NOT NULL,
+  glasses INTEGER NOT NULL,
+  PRIMARY KEY (member_id, on_date)
+);
 CREATE TABLE IF NOT EXISTS web_cache (
   key TEXT PRIMARY KEY,
   payload TEXT NOT NULL,
@@ -132,6 +138,7 @@ CREATE TABLE IF NOT EXISTS web_cache (
 COLUMNS = [
     ("members", "allergies", "TEXT"),
     ("members", "diet", "TEXT NOT NULL DEFAULT 'any'"),
+    ("members", "conditions", "TEXT"),
     ("users", "family_key", "TEXT"),
     ("meals", "logged_by", "INTEGER REFERENCES users(id) ON DELETE SET NULL"),
 ]

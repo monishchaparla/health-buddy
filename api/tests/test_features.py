@@ -278,3 +278,51 @@ def test_live_offers_keep_only_stores_the_search_found(client, monkeypatch):
     assert out["live"]["search_html"] == "<div>chips</div>"
     again = client.post("/prices", json={"item": "Toor dal", "pack": "1 kg"}).json()
     assert again["live"]["cached"] and len(calls) == 1  # one web search per item, pack and place per day
+
+
+# ---------- health conditions, water and treats ----------
+
+def test_conditions_shape_suggestions_and_kidney_drops_protein_and_water_targets(client):
+    signup(client)
+    mid = me(client)["id"]
+    m = adult(client, mid, conditions=["diabetes", "high_bp"])
+    assert m["conditions"] == ["diabetes", "high_bp"] and m["water_target"] == 7
+    out = client.get(f"/members/{mid}/suggest?on={TODAY}&hour=13").json()
+    from healthbuddy import conditions
+    assert not {i["id"] for i in out["items"]} & conditions.avoid_ids(["diabetes", "high_bp"])
+    k = adult(client, mid, conditions=["kidney"])
+    assert k["targets"]["protein_g"] is None and "kidney_doctor" in k["targets"]["notes"] and k["water_target"] is None
+    assert client.get(f"/members/{mid}/suggest?on={TODAY}&hour=13").json()["focus"] != "protein"
+    assert client.put(f"/members/{mid}", json={"name": "A", "relation": "self", "conditions": ["flu"]}).status_code == 422
+
+
+def test_product_warns_members_with_matching_conditions(client, monkeypatch):
+    signup(client)
+    mid = me(client)["id"]
+    adult(client, mid, conditions=["diabetes", "high_bp"])
+    from healthbuddy import off
+    monkeypatch.setattr(off, "lookup", lambda conn, code, client=None: off.to_food(code, SPREAD))
+    fam = client.get("/products/3017620422003").json()["family"][0]
+    assert fam["warnings"] == ["diabetes:sugars"]  # salt is low, so no blood-pressure warning
+
+
+def test_water_is_stored_per_day(client):
+    signup(client)
+    mid = me(client)["id"]
+    assert client.put(f"/members/{mid}/water", json={"on": TODAY.isoformat(), "glasses": 3}).status_code == 200
+    client.put(f"/members/{mid}/water", json={"on": TODAY.isoformat(), "glasses": 5})
+    assert client.get(f"/members/{mid}/day?on={TODAY}").json()["water"] == 5
+    assert client.put(f"/members/{mid}/water", json={"on": TODAY.isoformat(), "glasses": 99}).status_code == 422
+
+
+def test_treats_offer_lighter_swaps_that_fit_and_respect_allergies(client):
+    signup(client)
+    mid = me(client)["id"]
+    adult(client, mid, allergies=["peanut"], conditions=["diabetes"])
+    out = client.get(f"/members/{mid}/treats?craving=sweet&on={TODAY}").json()
+    ids = [s["id"] for s in out["swaps"]]
+    assert ids and "peanut_chikki" not in ids and "rasgulla" not in ids  # peanut allergy; rasgulla avoided with diabetes
+    assert all(s["kcal"] <= out["swaps"][-1]["kcal"] for s in out["swaps"])  # lightest first
+    assert out["sugar_note"] is True
+    savoury = client.get(f"/members/{mid}/treats?craving=savoury").json()
+    assert all(s["saves"] >= 0 for s in savoury["swaps"])
