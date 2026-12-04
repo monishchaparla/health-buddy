@@ -326,3 +326,20 @@ def test_treats_offer_lighter_swaps_that_fit_and_respect_allergies(client):
     assert out["sugar_note"] is True
     savoury = client.get(f"/members/{mid}/treats?craving=savoury").json()
     assert all(s["saves"] >= 0 for s in savoury["swaps"])
+
+
+def test_week_strip_totals_per_day(client):
+    signup(client)
+    mid = me(client)["id"]
+    for d, n in ((TODAY, 2), (TODAY - timedelta(days=2), 1), (TODAY - timedelta(days=9), 4)):
+        client.post("/meals", json={"member_id": mid, "eaten_on": d.isoformat(), "slot": "lunch", "source": "search",
+                                    "items": [{"food_id": "idli", "quantity": n}]})
+    days = client.get(f"/members/{mid}/week?end={TODAY}").json()["days"]
+    assert len(days) == 7 and days[-1]["date"] == TODAY.isoformat()
+    assert days[-1]["kcal"] == 69 and days[-3]["kcal"] == 34 and sum(d["kcal"] for d in days) == 103  # 9 days ago is outside
+
+
+def test_food_item_by_id(client):
+    signup(client)
+    assert client.get("/foods/item/idli").json()["name"] == "Idli"
+    assert client.get("/foods/item/nope").status_code == 404

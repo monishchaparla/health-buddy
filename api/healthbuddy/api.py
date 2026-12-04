@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
@@ -424,6 +424,14 @@ def search_foods(q: str = "", member_id: int | None = None, user=Depends(current
     return [food_out(f, m) for f in foods.search(q[:60], limit=20)]
 
 
+@app.get("/foods/item/{food_id}")
+def food_item(food_id: str, member_id: int | None = None, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    f = foods.get(food_id[:40])
+    if f is None:
+        raise HTTPException(404, "No such food.")
+    return food_out(f, member_row(conn, user, member_id) if member_id else None)
+
+
 @app.get("/foods/barcode/{code}")
 def barcode(code: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
     if not off.valid(code):
@@ -515,6 +523,20 @@ def member_day(member_id: int, on: date | None = None, user=Depends(current_user
     water = conn.execute("SELECT glasses FROM water WHERE member_id = ? AND on_date = ?", (member_id, on.isoformat())).fetchone()
     return {"date": on.isoformat(), "member": member_out(m, on), "totals": day_totals(conn, member_id, on.isoformat()),
             "meals": meals, "health": day_health(conn, member_id, on.isoformat()), "water": water["glasses"] if water else 0}
+
+
+@app.get("/members/{member_id}/week")
+def member_week(member_id: int, end: date | None = None, user=Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Calories per day for the 7 days ending on `end`, for the week strip."""
+    end = end or date.today()
+    m = member_row(conn, user, member_id)
+    start = end - timedelta(days=6)
+    rows = conn.execute("""SELECT ml.eaten_on d, SUM(i.kcal) kcal FROM meals ml JOIN meal_items i ON i.meal_id = ml.id
+                           WHERE ml.member_id = ? AND ml.eaten_on BETWEEN ? AND ? GROUP BY ml.eaten_on""",
+                        (member_id, start.isoformat(), end.isoformat())).fetchall()
+    by_day = {r["d"]: round(r["kcal"]) for r in rows}
+    days = [(start + timedelta(days=i)).isoformat() for i in range(7)]
+    return {"target": nutrition.targets(m, end)["kcal"], "days": [{"date": d, "kcal": by_day.get(d, 0)} for d in days]}
 
 
 @app.get("/family/overview")

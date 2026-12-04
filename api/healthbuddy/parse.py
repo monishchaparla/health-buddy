@@ -11,7 +11,7 @@ from functools import lru_cache
 
 from pydantic import BaseModel, Field
 
-from healthbuddy import foods, gemini, nutrition
+from healthbuddy import foods, gemini, nutrition, tags
 
 UNITS = ["piece", "serving", "bowl", "katori", "plate", "cup", "glass", "tbsp", "tsp", "slice", "handful", "g", "ml"]
 
@@ -63,7 +63,9 @@ def review_item(name: str, quantity: float, unit: str, confidence: float = 1.0) 
 
 
 def summary(f: dict) -> dict:
-    return {k: f[k] for k in ("id", "name", "name_te", "unit", "unit_g", "per100", "source", "approx_of", "note")}
+    out = {k: f[k] for k in ("id", "name", "name_te", "unit", "unit_g", "per100", "source", "approx_of", "note")}
+    out["tags"] = tags.tag(f)  # allergens and diet, so the review step can warn before saving
+    return out
 
 
 def parse_text_ai(text: str) -> tuple[list[dict], str]:
