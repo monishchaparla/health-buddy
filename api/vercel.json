@@ -9,6 +9,6 @@
   },
   "buildCommand": "pip install openpyxl && python -m healthbuddy.foods_build",
   "regions": [
-    "bom1"
+    "sin1"
   ]
 }
