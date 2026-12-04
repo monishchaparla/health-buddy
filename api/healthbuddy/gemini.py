@@ -6,6 +6,7 @@ model is rate limited we raise RateLimited so callers can fall back to rules and
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -14,6 +15,8 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+log = logging.getLogger("healthbuddy.gemini")
 
 DEFAULT_MODELS = "gemini-3.6-flash,gemini-3.5-flash,gemini-3.1-flash-lite"
 
@@ -58,11 +61,13 @@ def generate(contents: list, schema: type[BaseModel]) -> tuple[BaseModel, str]:
             )
         except errors.ClientError as exc:
             attempts.append(exc.code)
+            log.warning("Gemini %s returned %s: %s", model, exc.code, str(exc.message)[:200])  # never log prompts: they hold health data
             if exc.code not in (404, 429):
                 raise AIUnavailable(f"Gemini rejected the request ({exc.code})") from exc
             continue
         except Exception as exc:  # 5xx, timeouts, connection drops
             attempts.append(type(exc).__name__)
+            log.warning("Gemini %s failed: %s", model, type(exc).__name__)
             time.sleep(1)
             continue
         parsed = response.parsed if isinstance(response.parsed, schema) else schema.model_validate_json(response.text)
