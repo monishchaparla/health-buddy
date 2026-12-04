@@ -6,6 +6,7 @@ wrapper swaps placeholders and the schema swaps a few column types. Run migratio
 
 from __future__ import annotations
 
+import atexit
 import os
 import sqlite3
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 import psycopg
 from fastapi import HTTPException
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "data" / "healthbuddy.db"
 
@@ -117,11 +119,16 @@ def pg_url() -> str | None:
 
 
 class PgConn:
-    """Just enough of sqlite3.Connection for this app: execute() with `?` placeholders and dict rows."""
+    """Just enough of sqlite3.Connection for this app: execute() with `?` placeholders and dict rows.
+
+    Connections come from a small per-process pool: opening a TLS connection to a hosted Postgres costs several
+    round trips, which made every request take seconds on serverless. Vercel reuses warm instances, so the pool
+    survives between requests.
+    """
 
     def __init__(self, url: str):
-        # prepare_threshold=None: Neon's pooled URL is PgBouncer in transaction mode, which can't keep prepared statements.
-        self._conn = psycopg.connect(url, row_factory=dict_row, prepare_threshold=None, connect_timeout=10)
+        self._pool = _pool(url)
+        self._conn = self._pool.getconn()
 
     def execute(self, sql: str, params=()):
         return self._conn.execute(sql.replace("%", "%%").replace("?", "%s"), tuple(params))
@@ -133,13 +140,34 @@ class PgConn:
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        if self._conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            self._conn.rollback()  # uncommitted work (an error mid-request) never leaks into the next request
+        self._pool.putconn(self._conn)
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, *_):
         self._conn.rollback() if exc_type else self._conn.commit()
+        self.close()
+
+
+_POOLS: dict[str, ConnectionPool] = {}
+
+
+def _pool(url: str) -> ConnectionPool:
+    if url not in _POOLS:
+        # prepare_threshold=None: Neon's pooled URL is PgBouncer in transaction mode, which can't keep prepared statements.
+        _POOLS[url] = ConnectionPool(url, min_size=0, max_size=4, open=True, timeout=15, max_idle=240,
+                                     check=ConnectionPool.check_connection,
+                                     kwargs={"row_factory": dict_row, "prepare_threshold": None, "connect_timeout": 10})
+    return _POOLS[url]
+
+
+@atexit.register
+def _close_pools() -> None:  # stop pool worker threads before interpreter shutdown
+    for p in _POOLS.values():
+        p.close()
 
 
 def connect():
