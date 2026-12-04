@@ -16,3 +16,4 @@ api/data/*.db
 api/data/*.db-*
 *.tsbuildinfo
 next-env.d.ts
+.claude/
