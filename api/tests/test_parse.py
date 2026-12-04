@@ -64,3 +64,9 @@ def test_coach_safety_filter_drops_medical_advice():
         {"title": "Possible diabetes", "body": "Your sugar intake suggests a disease."},
     ])
     assert [s["title"] for s in kept] == ["Add dal"]
+
+
+def test_barcode_energy_in_kj_is_converted_to_kcal():
+    from healthbuddy import off
+    food = off.to_food("12345678", {"product_name": "Biscuit", "nutriments": {"energy_100g": 2092}})
+    assert food["per100"]["kcal"] == 500.0

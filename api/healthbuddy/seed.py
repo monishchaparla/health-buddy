@@ -47,6 +47,8 @@ PORTION = {"Lakshmi": 0.9, "Ravi": 1.25, "Ammamma": 0.7, "Chinni": 0.6}
 
 
 def reset_demo(conn) -> int:
+    if not DEMO_EMAIL.lower().endswith("@example.com"):  # never wipe a real account by mistake
+        raise SystemExit(f"DEMO_EMAIL must be an @example.com address, got {DEMO_EMAIL!r}")
     conn.execute("DELETE FROM users WHERE email = ?", (DEMO_EMAIL,))
     cur = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, 'en', ?)",
                        (DEMO_EMAIL, auth.hash_password(DEMO_PASSWORD), "Lakshmi", datetime.now(timezone.utc).isoformat()))

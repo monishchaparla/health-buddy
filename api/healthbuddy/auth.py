@@ -27,6 +27,16 @@ _known_ips: dict[str, set[str]] = {}  # IPs that signed in to this email before 
 MAX_FAILURES, MAX_PER_EMAIL, MAX_HARD, WINDOW_S = 5, 20, 100, 15 * 60  # MAX_HARD applies to every IP
 
 
+def client_ip(request: Request) -> str:
+    """On Vercel the platform's edge sets X-Forwarded-For itself (a client value is overwritten), so it is trusted
+    there; elsewhere run uvicorn with --forwarded-allow-ips set to the one trusted proxy."""
+    if os.environ.get("VERCEL"):
+        fwd = request.headers.get("x-vercel-forwarded-for") or request.headers.get("x-forwarded-for") or ""
+        if fwd.split(",")[0].strip():
+            return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "-"
+
+
 def hash_password(pw: str) -> str:
     return _ph.hash(pw)
 

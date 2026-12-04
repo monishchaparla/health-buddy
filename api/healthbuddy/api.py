@@ -203,8 +203,11 @@ def signup(body: SignupIn, response: Response, conn: sqlite3.Connection = Depend
     if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
         raise HTTPException(409, "An account with this email already exists. Sign in instead.")
     now = datetime.now(timezone.utc).isoformat()
-    cur = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, ?, ?)",
-                       (email, auth.hash_password(body.password), body.name.strip(), body.lang, now))
+    try:
+        cur = conn.execute("INSERT INTO users (email, pw_hash, name, lang, consent_at) VALUES (?, ?, ?, ?, ?)",
+                           (email, auth.hash_password(body.password), body.name.strip(), body.lang, now))
+    except sqlite3.IntegrityError as exc:  # two sign-ups for the same email at once
+        raise HTTPException(409, "An account with this email already exists. Sign in instead.") from exc
     conn.execute("INSERT INTO members (user_id, name, relation, is_self) VALUES (?, ?, 'self', 1)",
                  (cur.lastrowid, body.name.strip()))
     auth.set_cookie(response, auth.create_session(conn, cur.lastrowid))
@@ -213,7 +216,7 @@ def signup(body: SignupIn, response: Response, conn: sqlite3.Connection = Depend
 
 def _check_login(conn: sqlite3.Connection, body: LoginIn, request: Request) -> sqlite3.Row:
     email = body.email.lower()
-    ip = request.client.host if request.client else "-"
+    ip = auth.client_ip(request)
     if auth.throttled(email, ip):
         raise HTTPException(429, "Too many failed attempts. Wait 15 minutes and try again.")
     user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
