@@ -70,3 +70,15 @@ def test_barcode_energy_in_kj_is_converted_to_kcal():
     from healthbuddy import off
     food = off.to_food("12345678", {"product_name": "Biscuit", "nutriments": {"energy_100g": 2092}})
     assert food["per100"]["kcal"] == 500.0
+
+
+def test_gemini_response_schemas_avoid_exclusive_bounds():
+    # google-genai 3.7 rejects exclusiveMinimum/exclusiveMaximum client-side, which silently disabled the AI in production.
+    import json
+
+    from healthbuddy.coach import CoachOut
+    from healthbuddy.parse import ParsedMeal
+
+    for schema in (ParsedMeal, CoachOut):
+        dumped = json.dumps(schema.model_json_schema())
+        assert "exclusiveMinimum" not in dumped and "exclusiveMaximum" not in dumped

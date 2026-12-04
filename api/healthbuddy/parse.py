@@ -18,7 +18,7 @@ UNITS = ["piece", "serving", "bowl", "katori", "plate", "cup", "glass", "tbsp", 
 
 class ParsedItem(BaseModel):
     name: str = Field(min_length=1, max_length=80, description="Dish name in English, preferring a name from the list")
-    quantity: float = Field(gt=0, le=50)
+    quantity: float = Field(ge=0.1, le=50)  # ge, not gt: google-genai 3.7 rejects exclusiveMinimum in response schemas
     unit: str = Field(description="One of: " + ", ".join(UNITS))
     confidence: float = Field(ge=0, le=1)
 
