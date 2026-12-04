@@ -6,5 +6,6 @@
       "maxDuration": 60,
       "includeFiles": "data/foods.json"
     }
-  }
+  },
+  "buildCommand": "pip install openpyxl && python -m healthbuddy.foods_build"
 }
